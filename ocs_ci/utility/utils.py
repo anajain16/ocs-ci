@@ -44,12 +44,15 @@ from jinja2 import FileSystemLoader, Environment
 from ocs_ci.framework import config
 from ocs_ci.framework import GlobalVariables as GV
 from ocs_ci.ocs import constants, defaults
+from ocs_ci.utility.proxy import update_kubeconfig_with_proxy_url_for_client
 from ocs_ci.ocs.exceptions import (
+    AuthError,
     CephHealthException,
     CephHealthRecoveredException,
     CephHealthNotRecoveredException,
     CommandFailed,
     ConfigurationError,
+    NotFoundError,
     ResourceNotFoundError,
     TagNotFoundException,
     TimeoutException,
@@ -58,7 +61,6 @@ from ocs_ci.ocs.exceptions import (
     UnknownCloneTypeException,
     UnsupportedOSType,
     InteractivePromptException,
-    NotFoundError,
     CephToolBoxNotFoundException,
     NoRunningCephToolBoxException,
     ClusterNotInSTSModeException,
@@ -473,7 +475,7 @@ def _is_base64_block(text_block: str, min_length: int = 100) -> bool:
         return False
 
     # Base64 alphabet: A-Z, a-z, 0-9, +, /, = (padding)
-    # Using string module to avoid detect-secrets false positive
+    # Using string module to avoid secret scanner false positive
     base64_chars = set(string.ascii_letters + string.digits + "+/=")
     non_whitespace = (
         text_block.replace("\n", "")
@@ -740,7 +742,13 @@ def run_cmd_multicluster(
     tries=6,
     delay=10,
     backoff=1,
-    text_in_exception="client connection lost",
+    text_in_exception=(
+        "client connection lost",
+        "proxyconnect tcp",
+        "i/o timeout",
+        "websocket: close 1006",
+        "Service Unavailable",
+    ),
 )
 def exec_cmd(
     cmd,
@@ -3161,6 +3169,9 @@ def ceph_health_recover(
                 " This might be because of product bug, so please do not ignore this error and"
                 " analyze why this has happened!"
             )
+    raise CephHealthNotRecoveredException(
+        f"No known fix pattern matched for health status: {health_status}"
+    )
 
 
 def ceph_health_check(
@@ -3484,8 +3495,6 @@ def get_latest_ds_olm_tag(upgrade=False, latest_tag=None, stable_upgrade_version
     latest_tag = latest_tag or config.DEPLOYMENT.get("default_latest_tag", "latest")
     if stable_upgrade_version:
         latest_tag = config.UPGRADE.get("default_latest_stable_upgrade_tag", latest_tag)
-    tags = get_ocs_olm_operator_tags()
-    latest_image = None
     ocs_version = config.ENV_DATA["ocs_version"]
     upgrade_ocs_version = config.UPGRADE.get("upgrade_ocs_version")
     use_rc_build = config.UPGRADE.get("use_rc_build")
@@ -3495,12 +3504,24 @@ def get_latest_ds_olm_tag(upgrade=False, latest_tag=None, stable_upgrade_version
         latest_tag = previous_rc_build
     if upgrade_version_change:
         upgrade = False
+    tags = get_ocs_olm_operator_tags(filter_tag_name=f"like:{ocs_version}")
+    latest_image = None
     for tag in tags:
         if tag["name"] == latest_tag:
             latest_image = tag["manifest_digest"]
             break
     if not latest_image:
-        raise TagNotFoundException("Couldn't find latest tag!")
+        log.warning(
+            f"Tag '{latest_tag}' not found in version-filtered results, "
+            "fetching all tags"
+        )
+        tags = get_ocs_olm_operator_tags()
+        for tag in tags:
+            if tag["name"] == latest_tag:
+                latest_image = tag["manifest_digest"]
+                break
+        if not latest_image:
+            raise TagNotFoundException("Couldn't find latest tag!")
     latest_tag_found = False
     for tag in tags:
         if not upgrade:
@@ -3655,7 +3676,7 @@ def load_auth_config():
         return {}
 
 
-def get_ocs_olm_operator_tags(limit=100):
+def get_ocs_olm_operator_tags(limit=100, filter_tag_name=""):
     """
     Query the OCS OLM Operator repo and retrieve a list of tags. Since we are limited
     to 100 tags per page, we end up making several API calls and combining the results
@@ -3663,6 +3684,7 @@ def get_ocs_olm_operator_tags(limit=100):
 
     Args:
         limit: the number of tags to limit the request to
+        filter_tag_name (str): Optional tag name filter (e.g. "like:4.22")
 
     Raises:
         KeyError: if the auth config isn't setup properly
@@ -3693,7 +3715,9 @@ def get_ocs_olm_operator_tags(limit=100):
     all_tags = []
     page = 1
     while True:
-        tags = query_quay_for_operator_tags(image, headers, limit, page)
+        tags = query_quay_for_operator_tags(
+            image, headers, limit, page, filter_tag_name=filter_tag_name
+        )
         if len(tags) == 0:
             log.info("No more tags to retrieve")
             break
@@ -3705,7 +3729,7 @@ def get_ocs_olm_operator_tags(limit=100):
 
 @retry(requests.RequestException, 10, 30, 1)
 def query_quay_for_operator_tags(
-    image: str, headers: dict, limit: int, page: int
+    image: str, headers: dict, limit: int, page: int, filter_tag_name: str = ""
 ) -> list:
     """
     Query quay tags for the specified image.
@@ -3715,6 +3739,7 @@ def query_quay_for_operator_tags(
         headers (dict): Request headers
         limit (int): Maximum number of tags to query
         page (int): Which page of results to return
+        filter_tag_name (str): Optional tag name filter (e.g. "like:4.22")
 
     Raises:
         requests.RequestException: If we do not receive an ok response from quay after several retries.
@@ -3724,12 +3749,15 @@ def query_quay_for_operator_tags(
 
     """
     log.info(f"Retrieving OCS OLM Operator tags (limit {limit}, page {page})")
+    url = constants.OPERATOR_CS_QUAY_API_QUERY.format(
+        tag_limit=limit,
+        image=image,
+        page=page,
+    )
+    if filter_tag_name:
+        url += f"&filter_tag_name={filter_tag_name}"
     resp = requests.get(
-        constants.OPERATOR_CS_QUAY_API_QUERY.format(
-            tag_limit=limit,
-            image=image,
-            page=page,
-        ),
+        url,
         headers=headers,
         timeout=120,
     )
@@ -3821,7 +3849,9 @@ def read_file_as_str(filepath):
     return content
 
 
-def replace_content_in_file(file, old, new, match_and_replace_line=False):
+def replace_content_in_file(
+    file, old, new, match_and_replace_line=False, fail_if_not_found=False
+):
     """
     Replaces contents in file, if old value is not found, it adds
     new value to the file
@@ -3835,6 +3865,14 @@ def replace_content_in_file(file, old, new, match_and_replace_line=False):
             with `new` content.
             Otherwise it will replace only `old` string with `new` string but
             the rest of the line will be intact. This is the default option.
+        fail_if_not_found (bool): If True, raise NotFoundError when `old`
+            pattern is not found in the file, instead of silently adding
+            `new` as the first line of the file. Defaults to False, which
+            preserves the original behavior.
+
+    Raises:
+        NotFoundError: if `fail_if_not_found` is True and `old` pattern is
+            not found in the file
 
     """
     # Read the file
@@ -3851,8 +3889,12 @@ def replace_content_in_file(file, old, new, match_and_replace_line=False):
             line.replace(old, new) if old in line else line for line in file_data
         ]
     updated_data = [line for line in file_data if new in line]
-    # In case the old pattern wasn't found it will be added as first line
     if not updated_data:
+        if fail_if_not_found:
+            raise NotFoundError(
+                f"Pattern '{old}' not found in file '{file}', nothing was replaced"
+            )
+        # In case the old pattern wasn't found it will be added as first line
         file_data.insert(0, new)
     file_data = [f"{line}\n" for line in file_data]
     # Write the file out again
@@ -4897,7 +4939,7 @@ def get_terraform(version=None, bin_dir=None):
     previous_dir = os.getcwd()
     os.chdir(bin_dir)
     url = f"https://releases.hashicorp.com/terraform/{version}/" f"{terraform_zip_file}"
-    download_file(url, terraform_zip_file)
+    download_with_retries(url, terraform_zip_file)
     run_cmd(f"unzip -o {terraform_zip_file}")
     delete_file(terraform_zip_file)
     # return to the previous working directory
@@ -4933,7 +4975,7 @@ def get_terraform_ignition_provider(terraform_dir, version=None):
     )
 
     # Download and untar
-    download_file(url, terraform_ignition_provider_zip_file)
+    download_with_retries(url, terraform_ignition_provider_zip_file)
     run_cmd(f"unzip -o {terraform_ignition_provider_zip_file}")
 
     # move the ignition provider binary to plugins path
@@ -5367,13 +5409,47 @@ def clone_notify():
 
 def add_chrony_to_ocp_deployment():
     """
-    Create and Add necessary chrony resources
+    Create and Add necessary chrony resources with dynamic NTP server configuration.
+
+    The NTP server is read from ENV_DATA['ntp_server'], with 'clock.redhat.com'
+    as the default. For disconnected deployments, ENV_DATA['disconnected_ntp_server']
+    takes precedence if defined.
+
+    This ensures the NTP server is set correctly from deployment start via MachineConfig,
+    avoiding conflicts with Machine Config Operator (MCO) that would occur if the file
+    is edited directly on nodes later.
 
     """
+    # Get NTP server from config, fallback to default
+    ntp_server = config.ENV_DATA.get("ntp_server", "clock.redhat.com")
+
+    # Handle disconnected mode
+    if config.ENV_DATA.get("disconnected_installation"):
+        ntp_server = config.ENV_DATA.get("disconnected_ntp_server", ntp_server)
+
+    log.info(f"Configuring chrony with NTP server: {ntp_server}")
+
+    # Generate chrony.conf content dynamically
+    chrony_conf_content = (
+        f"server {ntp_server} iburst\n\n"
+        "driftfile /var/lib/chrony/drift\n\n"
+        "makestep 1.0 3\n\n"
+        "rtcsync\n"
+    )
+
+    # Encode to base64 for data URL
+    chrony_conf_base64 = base64.b64encode(chrony_conf_content.encode()).decode()
+
     for role in ["master", "worker"]:
-        log.info(f"Creating and Adding Chrony file for {role}")
+        log.info(f"Creating Chrony MachineConfig for {role}")
         with open(constants.CHRONY_TEMPLATE) as file_stream:
             chrony_template_obj = yaml.safe_load(file_stream)
+
+        # Update the base64 content with dynamic NTP server
+        chrony_template_obj["spec"]["config"]["storage"]["files"][0]["contents"][
+            "source"
+        ] = f"data:text/plain;charset=utf-8;base64,{chrony_conf_base64}"
+
         chrony_template_obj["metadata"]["labels"][
             "machineconfiguration.openshift.io/role"
         ] = role
@@ -6753,17 +6829,34 @@ def create_kubeconfig(kubeconfig_path):
             f"oc login --username {config.RUN['username']} "
             f"--password {config.RUN['kubeadmin_password']} "
             f"{ocp_api_url} "
-            f"--kubeconfig {kubeconfig_path} "
             "--insecure-skip-tls-verify=true"
         )
-        result = exec_cmd(cmd, secrets=(config.RUN["kubeadmin_password"],))
+        secrets = (config.RUN["kubeadmin_password"],)
+        # ignore_error is required here, otherwise exec_cmd raises CommandFailed
+        # on its own and the more descriptive AuthError below is never raised
+        result = exec_cmd(cmd, secrets=secrets, ignore_error=True)
+        if result.returncode:
+            log.warning(f"executed command: {mask_secrets(cmd, secrets)}")
+            log.warning(f"returncode: {result.returncode}")
+            log.warning(f"stdout: {mask_secrets(result.stdout.decode(), secrets)}")
+            log.warning(f"stderr: {mask_secrets(result.stderr.decode(), secrets)}")
+            raise AuthError(f"Failed to login to OCP cluster at {ocp_api_url}")
+
+        kubeconfig_dir = os.path.dirname(kubeconfig_path)
+        os.makedirs(kubeconfig_dir, exist_ok=True)
+        cmd = f"oc config new-admin-kubeconfig > {kubeconfig_path}"
+        result = exec_cmd(cmd, shell=True, ignore_error=True)
         if result.returncode:
             log.warning(f"executed command: {cmd}")
             log.warning(f"returncode: {result.returncode}")
-            log.warning(f"stdout: {result.stdout}")
-            log.warning(f"stderr: {result.stderr}")
+            log.warning(f"stdout: {result.stdout.decode()}")
+            log.warning(f"stderr: {result.stderr.decode()}")
+            raise CommandFailed(
+                f"Failed to create permanent kubeconfig at {kubeconfig_path}"
+            )
         else:
-            log.warning(f"Kubeconfig file were created: {kubeconfig_path}.")
+            log.info(f"Kubeconfig file was created: {kubeconfig_path}.")
+        update_kubeconfig_with_proxy_url_for_client(kubeconfig_path)
 
         kubeadmin_password_file = os.path.join(
             config.ENV_DATA["cluster_path"], config.RUN["password_location"]

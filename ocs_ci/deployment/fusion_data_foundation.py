@@ -19,15 +19,20 @@ from ocs_ci.framework import config
 
 from ocs_ci.helpers.helpers import create_lvs_resource
 from ocs_ci.ocs import constants, defaults, node
-from ocs_ci.ocs.exceptions import CommandFailed
+from ocs_ci.ocs.exceptions import (
+    CephHealthException,
+    CommandFailed,
+    TimeoutExpiredError,
+)
 from ocs_ci.ocs.ocp import OCP
 from ocs_ci.utility import templating, version
 from ocs_ci.utility.retry import retry
-from ocs_ci.utility.utils import run_cmd
+from ocs_ci.utility.utils import ceph_health_check, run_cmd
 
 from ocs_ci.ocs.resources.storage_cluster import StorageCluster
 from ocs_ci.utility.storage_cluster_setup import StorageClusterSetup
 from ocs_ci.utility.operators import LocalStorageOperator
+from ocs_ci.ocs.resources.install_plan import wait_for_install_plan_and_approve
 
 import time
 from ocs_ci.utility.utils import (
@@ -35,6 +40,7 @@ from ocs_ci.utility.utils import (
     get_running_ocp_version,
     mute_mon_netsplit,
 )
+from ocs_ci.utility.vsphere_nodes import update_ntp_compute_nodes
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +85,9 @@ class FusionDataFoundationDeployment:
 
         self.create_fdf_service_cr()
         self.verify_fdf_installation()
+        self.ensure_install_plan_approval()
         if not self.fdf_skip_storage_setup:
+            wait_for_storageclusters_crd()
             self.setup_storage()
 
     def ensure_lso_installed(self):
@@ -103,12 +111,17 @@ class FusionDataFoundationDeployment:
             f"oc --kubeconfig {self.kubeconfig} apply -f {imagetag_file}", silent=True
         )
 
-    def create_image_digest_mirror_set(self):
+    def create_image_digest_mirror_set(self, upgrade=False):
         """
-        Create or update ImageTagMirrorSet.
+        Create or update ImageDigestMirrorSet.
+
+        Args:
+            upgrade (bool): If True, use upgrade-specific config values for
+                registry and image tag. Default is False.
+
         """
         logger.info("Creating FDF ImageDigestMirrorSet")
-        image_digest_mirror_set = extract_image_digest_mirror_set()
+        image_digest_mirror_set = extract_image_digest_mirror_set(upgrade=upgrade)
 
         run_cmd(
             f"oc --kubeconfig {self.kubeconfig} apply -f {image_digest_mirror_set}",
@@ -156,11 +169,31 @@ class FusionDataFoundationDeployment:
         """
         time.sleep(60)
         wait_for_machineconfigpool_status(node_type="all")
+        self.patch_fusion_service_definition()
 
-        fdf_image_tag = config.DEPLOYMENT.get("fdf_image_tag")
+    def patch_fusion_service_definition(self, upgrade=False):
+        """
+        Patch the FusionServiceDefinition with the imageDigest and registryPath of the build.
+
+        Args:
+            upgrade (bool): If True, use upgrade-specific config values
+                (fdf_upgrade_registry and fdf_upgrade_image_tag). Default is False.
+
+        """
+        if upgrade:
+            fdf_registry = config.DEPLOYMENT.get(
+                "fdf_upgrade_registry"
+            ) or config.DEPLOYMENT.get("fdf_pre_release_registry")
+            fdf_image_tag = config.DEPLOYMENT.get(
+                "fdf_upgrade_image_tag"
+            ) or config.DEPLOYMENT.get("fdf_image_tag")
+            fdf_image_digest = config.DEPLOYMENT.get("fdf_upgrade_image_digest")
+        else:
+            fdf_registry = config.DEPLOYMENT.get("fdf_pre_release_registry")
+            fdf_image_tag = config.DEPLOYMENT.get("fdf_image_tag")
+            fdf_image_digest = config.DEPLOYMENT.get("fdf_pre_release_image_digest")
+
         fdf_catalog_name = defaults.FUSION_CATALOG_NAME
-        fdf_registry = config.DEPLOYMENT.get("fdf_pre_release_registry")
-        fdf_image_digest = config.DEPLOYMENT.get("fdf_pre_release_image_digest")
         pull_secret = os.path.join(constants.DATA_DIR, "pull-secret")
 
         if not fdf_image_digest:
@@ -169,7 +202,10 @@ class FusionDataFoundationDeployment:
             catalog_data = run_cmd(cmd)
             fdf_image_digest = json.loads(catalog_data).get("Digest")
             logger.info(f"Retrieved image digest: {fdf_image_digest}")
-            config.DEPLOYMENT["fdf_pre_release_image_digest"] = fdf_image_digest
+            if upgrade:
+                config.DEPLOYMENT["fdf_upgrade_image_digest"] = fdf_image_digest
+            else:
+                config.DEPLOYMENT["fdf_pre_release_image_digest"] = fdf_image_digest
 
         ocp_version = f"ocp{get_running_ocp_version().replace('.', '')}-t"
         logger.info(f"OCP version: {ocp_version}")
@@ -201,9 +237,25 @@ class FusionDataFoundationDeployment:
         """
         logger.info("Verifying FDF installation")
         fusion_service_instance_health_check()
-        wait_for_storageclusters_crd()
         self.get_installed_version()
         logger.info("FDF successfully installed")
+
+    def ensure_install_plan_approval(self, timeout=300):
+        """
+        Wait for install plan and approve once available.
+
+        Args:
+            timeout (int): Timeout in seconds to wait for the install plan.
+
+        """
+        try:
+            wait_for_install_plan_and_approve(
+                constants.OPENSHIFT_STORAGE_NAMESPACE, timeout
+            )
+        except TimeoutExpiredError:
+            logger.warning(
+                "Timeout waiting for install plan approval. Continuing execution..."
+            )
 
     def get_installed_version(self):
         """
@@ -242,7 +294,10 @@ class FusionDataFoundationDeployment:
         fusion_version = version.get_semantic_version(fusion_version, True)
 
         # Storage configuration method changed in Fusion 2.11
-        if fusion_version < version.VERSION_2_11:
+        if (
+            fusion_version < version.VERSION_2_11
+            or config.ENV_DATA.get("platform").lower() == constants.HCI_BAREMETAL
+        ):
             self.create_odfcluster()
             # Mute MON_NETSPLIT for arbiter deployments to avoid:
             # https://issues.redhat.com/browse/DFBUGS-4521
@@ -273,6 +328,7 @@ class FusionDataFoundationDeployment:
                     "Arbiter deployment detected, muting MON_NETSPLIT health warning"
                 )
                 mute_mon_netsplit(namespace="ibm-spectrum-fusion-ns")
+            self.ensure_ceph_health()
             storagecluster_health_check()
 
     def patch_catalogsource(self):
@@ -288,6 +344,28 @@ class FusionDataFoundationDeployment:
             f"{defaults.FUSION_CATALOG_NAME} -p '{params}' --type merge"
         )
         run_patch_cmd(cmd)
+
+    def ensure_ceph_health(self):
+        """
+        Verify the Ceph cluster is healthy, remediating clock skew if detected.
+
+        Runs a Ceph health check and, if it fails due to a "clock skew detected"
+        error, updates NTP on the cluster's compute nodes (vSphere only) and
+        re-runs the health check, asserting it passes.
+        """
+        logger.info("Ensuring ceph health")
+        try:
+            namespace = constants.OPENSHIFT_STORAGE_NAMESPACE
+            ceph_health_check(namespace=namespace, tries=30, delay=10)
+        except CephHealthException as ex:
+            err = str(ex)
+            logger.warning(f"Ceph health check failed with {err}")
+            if "clock skew detected" in err:
+                logger.info("Changing NTP on cluster nodes")
+                platform = config.ENV_DATA.get("platform", "").lower()
+                if platform == constants.VSPHERE_PLATFORM:
+                    update_ntp_compute_nodes()
+                assert ceph_health_check(namespace=namespace, tries=60, delay=10)
 
     @staticmethod
     def create_odfcluster():
@@ -354,18 +432,32 @@ def odfcluster_status_check():
     logger.info("OdfCluster created successfully")
 
 
-def extract_image_digest_mirror_set():
+def extract_image_digest_mirror_set(upgrade=False):
     """
     Extract the ImageDigestMirrorSet from the FDF build.
+
+    Args:
+        upgrade (bool): If True, use upgrade-specific config values
+            (fdf_upgrade_registry and fdf_upgrade_image_tag). Default is False.
 
     Returns:
         str: Name of the extracted ImageDigestMirrorSet
 
     """
     pull_secret = os.path.join(constants.DATA_DIR, "pull-secret")
-    fdf_registry = config.DEPLOYMENT.get("fdf_pre_release_registry")
+
+    if upgrade:
+        fdf_registry = config.DEPLOYMENT.get(
+            "fdf_upgrade_registry"
+        ) or config.DEPLOYMENT.get("fdf_pre_release_registry")
+        fdf_image_tag = config.DEPLOYMENT.get(
+            "fdf_upgrade_image_tag"
+        ) or config.DEPLOYMENT.get("fdf_image_tag")
+    else:
+        fdf_registry = config.DEPLOYMENT.get("fdf_pre_release_registry")
+        fdf_image_tag = config.DEPLOYMENT.get("fdf_image_tag")
+
     fdf_catalog_name = defaults.FUSION_CATALOG_NAME
-    fdf_image_tag = config.DEPLOYMENT.get("fdf_image_tag")
 
     filename = constants.FDF_IMAGE_DIGEST_MIRROR_SET_FILENAME
     cmd = (
@@ -385,7 +477,7 @@ def is_not_arbiter_node(node_obj):
         node_obj (ocs_ci.ocs.ocp.OCP): OCP Node object
 
     Returns:
-        bool: True if node doesn't contain the labelj, False if it does
+        bool: True if node doesn't contain the label, False if it does
 
     """
     arbiter_zone = config.DEPLOYMENT.get(
@@ -431,6 +523,7 @@ def storagecluster_health_check():
         AssertionError: If the StorageCluster is not in a Ready state
                         or Ceph health is not HEALTH_OK.
         KeyError: If expected status keys are missing.
+
     """
     storagecluster = StorageCluster(
         resource_name="ocs-storagecluster",

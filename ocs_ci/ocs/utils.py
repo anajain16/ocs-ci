@@ -805,6 +805,12 @@ def setup_ceph_toolbox(force_setup=False, storage_cluster=None):
         log.info("Skipping Ceph toolbox setup due to running in MCG only mode")
         return
 
+    if ocsci_config.DEPLOYMENT.get("rh_fa_operator_deployment"):
+        log.info(
+            "Skipping Ceph toolbox setup — Fusion Access cluster has no CephCluster"
+        )
+        return
+
     with config.RunWithProviderConfigContextIfAvailable():
         namespace = ocsci_config.ENV_DATA["cluster_namespace"]
         ceph_toolbox = get_pod_name_by_pattern("rook-ceph-tools", namespace)
@@ -1023,10 +1029,13 @@ def run_must_gather(
 
     if config.REPORTING.get("tarball_mg_logs"):
         tarball_path = f"{log_dir_path}.tar.gz"
+        log.info(f"Packing must-gather logs to {tarball_path}")
         try:
             with tarfile.open(tarball_path, "w:gz") as tar:
                 tar.add(log_dir_path, arcname=os.path.basename(log_dir_path))
+            log.info(f"Must-gather tarball created: {tarball_path}")
             if config.REPORTING.get("delete_packed_mg_logs"):
+                log.info(f"Deleting packed must-gather directory: {log_dir_path}")
                 shutil.rmtree(log_dir_path)
         except Exception as err:
             log.error(f"Failed during packing files! Error: {err}")
@@ -1380,33 +1389,42 @@ def _collect_ocs_logs(
             if not cluster_config.ENV_DATA.get(
                 "import_clusters_to_acm", False
             ) or cluster_config.ENV_DATA.get("submariner_source", ""):
+                subctl_available = True
                 with subctl_lock:
                     try:
                         run_cmd("subctl")
                     except (CommandFailed, FileNotFoundError):
-                        log.debug("subctl binary not found, downloading now...")
-                        # Importing here to avoid circular import error
-                        from ocs_ci.deployment.acm import Submariner
+                        if not cluster_config.ENV_DATA.get("subctl_version"):
+                            log.warning(
+                                "subctl binary not found and subctl_version not configured, "
+                                "skipping submariner log collection"
+                            )
+                            subctl_available = False
+                        else:
+                            log.debug("subctl binary not found, downloading now...")
+                            # Importing here to avoid circular import error
+                            from ocs_ci.deployment.acm import Submariner
 
-                        submariner = Submariner()
-                        submariner.download_binary()
+                            submariner = Submariner()
+                            submariner.download_binary()
 
-                submariner_log_path = os.path.join(
-                    log_dir_path,
-                    "submariner",
-                )
-                run_cmd(f"mkdir -p {submariner_log_path}")
-                cwd = os.getcwd()
-                run_cmd(f"chmod -R 777 {submariner_log_path}")
-                os.chdir(submariner_log_path)
-                submariner_log_collect = (
-                    f"subctl gather --kubeconfig {cluster_config.RUN['kubeconfig']}"
-                )
-                log.info("Collecting submariner logs")
-                out = run_cmd(submariner_log_collect, timeout=1200)
-                run_cmd(f"chmod -R 777 {submariner_log_path}")
-                os.chdir(cwd)
-                log.info(out)
+                if subctl_available:
+                    submariner_log_path = os.path.join(
+                        log_dir_path,
+                        "submariner",
+                    )
+                    run_cmd(f"mkdir -p {submariner_log_path}")
+                    cwd = os.getcwd()
+                    run_cmd(f"chmod -R 777 {submariner_log_path}")
+                    os.chdir(submariner_log_path)
+                    submariner_log_collect = (
+                        f"subctl gather --kubeconfig {cluster_config.RUN['kubeconfig']}"
+                    )
+                    log.info("Collecting submariner logs")
+                    out = run_cmd(submariner_log_collect, timeout=1200)
+                    run_cmd(f"chmod -R 777 {submariner_log_path}")
+                    os.chdir(cwd)
+                    log.info(out)
 
 
 def collect_ocs_logs(
@@ -2107,6 +2125,7 @@ def is_dr_scenario():
     )
 
 
+@retry(CommandFailed, tries=10, delay=10, backoff=1)
 def get_dr_operator_versions():
     """
     Get all DR operator versions on hub and primary clusters
@@ -2184,6 +2203,8 @@ def get_nb_db_psql_version_from_image():
         )
 
 
+# Retry on failures as during upgrades we may encounter transient errors like "the database system is shutting down"
+@retry(UnexpectedBehaviour, tries=10, delay=10, backoff=1)
 def query_nb_db_psql_version():
     """
     Query the NooBaa DB for its PostgreSQL version

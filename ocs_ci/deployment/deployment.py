@@ -24,6 +24,7 @@ from ocs_ci.deployment.helpers.external_cluster_helpers import (
     ExternalCluster,
     get_external_cluster_client,
     get_and_apply_rgw_cert_ca,
+    _external_ceph_semantic_version_or_none,
 )
 from ocs_ci.deployment.helpers.mcg_helpers import (
     mcg_only_post_deployment_checks,
@@ -77,6 +78,7 @@ from ocs_ci.ocs.exceptions import (
     ResourceNotFoundError,
     ACMClusterConfigurationException,
     ACMObservabilityNotEnabled,
+    WrongVersionExpression,
 )
 from ocs_ci.deployment.cert_manager import deploy_cert_manager
 from ocs_ci.deployment.zones import create_dummy_zone_labels
@@ -203,6 +205,8 @@ from ocs_ci.helpers.helpers import (
 from ocs_ci.ocs.ui.helpers_ui import ui_deployment_conditions
 from ocs_ci.utility.ibmcloud import run_ibmcloud_cmd
 from ocs_ci.deployment.cnv import CNVInstaller
+from ocs_ci.deployment.kmm import deploy_kmm_operator
+from ocs_ci.deployment.image_registry import configure_image_registry_with_pvc
 
 logger = logging.getLogger(__name__)
 
@@ -322,14 +326,37 @@ class Deployment(object):
         Deploy Submariner operator
 
         """
-        if config.ENV_DATA.get("skip_submariner_deployment", False):
-            return
+        try:
+            if config.ENV_DATA.get("skip_submariner_deployment", False):
+                return
 
-        # Multicluster operations
-        if config.multicluster:
-            # Configure submariner only on non-ACM clusters
-            submariner = Submariner()
-            submariner.deploy()
+            # Multicluster operations
+            if config.multicluster:
+                # Configure submariner only on non-ACM clusters
+                submariner = Submariner()
+                submariner.deploy()
+        except Exception as e:
+            logger.error(e)
+            if config.REPORTING["gather_on_deploy_failure"]:
+                # Let's do the collections separately to guard against one
+                # of them failing
+                try:
+                    collect_ocs_logs(
+                        "submariner_deployment",
+                        ocs=False,
+                        timeout=defaults.MUST_GATHER_TIMEOUT,
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to collect OCP logs: {e}")
+                try:
+                    collect_ocs_logs(
+                        "submariner_deployment",
+                        ocp=False,
+                        timeout=defaults.MUST_GATHER_TIMEOUT,
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to collect OCS logs: {e}")
+            raise
 
     def deploy_gitops_operator(self, switch_ctx=None):
         """
@@ -523,6 +550,7 @@ class Deployment(object):
                                 get_provider_service_type() != "NodePort"
                                 and cluster.ENV_DATA.get("cluster_type", "").lower()
                                 != constants.HCI_CLIENT
+                                and not config.DEPLOYMENT.get("host_network")
                             ):
                                 ptch = (
                                     f'\'{{"spec": {{"network": {{"multiClusterService": '
@@ -720,13 +748,36 @@ class Deployment(object):
         Call Regional DR deploy
 
         """
-        # Multicluster: Handle all ODF multicluster DR ops
-        if config.ENV_DATA.get("skip_dr_deployment", False):
-            return
-        if config.multicluster:
-            dr_conf = self.get_rdr_conf()
-            deploy_dr = get_multicluster_dr_deployment()(dr_conf)
-            deploy_dr.deploy()
+        try:
+            # Multicluster: Handle all ODF multicluster DR ops
+            if config.ENV_DATA.get("skip_dr_deployment", False):
+                return
+            if config.multicluster:
+                dr_conf = self.get_rdr_conf()
+                deploy_dr = get_multicluster_dr_deployment()(dr_conf)
+                deploy_dr.deploy()
+        except Exception as e:
+            logger.error(e)
+            if config.REPORTING["gather_on_deploy_failure"]:
+                # Let's do the collections separately to guard against one
+                # of them failing
+                try:
+                    collect_ocs_logs(
+                        "rdr_deployment",
+                        ocs=False,
+                        timeout=defaults.MUST_GATHER_TIMEOUT,
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to collect OCP logs: {e}")
+                try:
+                    collect_ocs_logs(
+                        "rdr_deployment",
+                        ocp=False,
+                        timeout=defaults.MUST_GATHER_TIMEOUT,
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to collect OCS logs: {e}")
+            raise
 
     def do_deploy_lvmo(self):
         """
@@ -801,6 +852,19 @@ class Deployment(object):
         """
         if config.DEPLOYMENT.get("metallb_operator"):
             MetalLBInstaller().deploy_lb()
+
+    def do_deploy_rh_fa_operator(self):
+        """
+        Enable Fusion Access for SAN operator deployment after OCP is deployed.
+        Triggered when ``config.DEPLOYMENT["rh_fa_operator_deployment"]`` is True.
+        """
+        if (
+            config.DEPLOYMENT.get("rh_fa_operator_deployment")
+            and config.ENV_DATA["skip_ocs_deployment"]
+        ):
+            from ocs_ci.deployment.fusion_access import FusionAccessOperator
+
+            FusionAccessOperator().deploy()
 
     def do_deploy_hosted_spoke_clusters(self):
         """
@@ -934,6 +998,8 @@ class Deployment(object):
         self.do_deploy_cnv()
         self.do_deploy_hyperconverged()
         self.do_deploy_metallb()
+        self.do_deploy_rh_fa_operator()
+
         self.do_deploy_hosted_spoke_clusters()
         self.do_deploy_external_spoke_clusters()
 
@@ -1021,6 +1087,28 @@ class Deployment(object):
             except Exception as err:
                 logger.warning(
                     f"iSCSI setup failed: {err}. Continuing with deployment..."
+                )
+
+        # Deploy KMM operator if configured
+        if config.DEPLOYMENT.get("kmm_deployment"):
+            try:
+                logger.info("Deploying KMM operator after OCP deployment...")
+                deploy_kmm_operator()
+            except Exception as err:
+                logger.warning(
+                    f"KMM operator deployment failed: {err}. Continuing with deployment..."
+                )
+
+        # Configure image registry with PVC if configured
+        if config.DEPLOYMENT.get("image_registry_pvc_deployment"):
+            try:
+                logger.info(
+                    "Configuring image registry with PVC after OCP deployment..."
+                )
+                configure_image_registry_with_pvc()
+            except Exception as err:
+                logger.warning(
+                    f"Image registry PVC configuration failed: {err}. Continuing with deployment..."
                 )
 
     def label_and_taint_nodes(self):
@@ -1595,6 +1683,9 @@ class Deployment(object):
                 key_secret = config.AUTH["ibmcloud"]["ibm_cos_secret_access_key"]
                 cos_secret_data["data"]["IBM_COS_ACCESS_KEY_ID"] = key_id
                 cos_secret_data["data"]["IBM_COS_SECRET_ACCESS_KEY"] = key_secret
+                cos_secret_data["metadata"]["namespace"] = config.ENV_DATA[
+                    "cluster_namespace"
+                ]
                 cos_secret_data_yaml = tempfile.NamedTemporaryFile(
                     mode="w+", prefix="cos_secret", delete=False
                 )
@@ -1958,7 +2049,20 @@ class Deployment(object):
         )
         templating.dump_data_to_temp_yaml(cluster_data, cluster_data_yaml.name)
         run_cmd(f"oc apply -f {cluster_data_yaml.name}", timeout=2400)
-        external_cluster.disable_certificate_check()
+
+        # Disable certificate check only for Ceph 19.0+ (Squid)
+        # The mgr/cephadm/certificate_check_period config option doesn't exist in earlier versions
+        ceph_version = _external_ceph_semantic_version_or_none()
+        if ceph_version and ceph_version >= version.get_semantic_version(
+            "19.0", only_major_minor=True
+        ):
+            external_cluster.disable_certificate_check()
+        else:
+            logger.info(
+                f"Skipping disable_certificate_check for Ceph version {ceph_version} "
+                "(only supported on Ceph 19.0+)"
+            )
+
         self.external_post_deploy_validation()
 
         # enable secure connection mode for in-transit encryption
@@ -2148,15 +2252,46 @@ class Deployment(object):
             )
 
             if not config.COMPONENTS["disable_cephfs"]:
-                # Check for CephFilesystem creation in ocp
+                # CephFilesystem can lag OSDs/toolbox by seconds (SE350 race:
+                # empty items → IndexError; MDS not ready → PVC volume not found).
+                logger.info("Waiting for CephFilesystem to become Ready")
+                assert cfs.wait_for_resource(
+                    condition=constants.STATUS_READY,
+                    column="PHASE",
+                    resource_count=1,
+                    timeout=600,
+                )
                 cfs_data = cfs.get()
                 cfs_name = cfs_data["items"][0]["metadata"]["name"]
 
-                if helpers.validate_cephfilesystem(cfs_name):
-                    logger.info("MDS deployment is successful!")
-                    defaults.CEPHFILESYSTEM_NAME = cfs_name
-                else:
-                    logger.error("MDS deployment Failed! Please check logs!")
+                # Same pod math as CephCluster.mds_change_count: with
+                # activeStandby, Rook runs activeCount standby-replay peers too.
+                md_server = (
+                    cfs_data["items"][0].get("spec", {}).get("metadataServer", {})
+                )
+                active_mds = md_server.get("activeCount", 1)
+                active_standby = md_server.get("activeStandby", True)
+                expected_mds_pods = active_mds * (2 if active_standby else 1)
+                logger.info(
+                    "Waiting for %d Metadata Server (MDS) pods "
+                    "(activeCount=%d, activeStandby=%s)",
+                    expected_mds_pods,
+                    active_mds,
+                    active_standby,
+                )
+                assert pod.wait_for_resource(
+                    condition=constants.STATUS_RUNNING,
+                    selector=constants.MDS_APP_LABEL,
+                    resource_count=expected_mds_pods,
+                    timeout=600,
+                )
+
+                assert helpers.validate_cephfilesystem(cfs_name), (
+                    f"Metadata Server (MDS) deployment failed for "
+                    f"CephFilesystem {cfs_name}"
+                )
+                logger.info("Metadata Server (MDS) deployment is successful!")
+                defaults.CEPHFILESYSTEM_NAME = cfs_name
             if config.DEPLOYMENT.get("multi_storagecluster"):
                 self.deploy_with_external_mode()
                 # Checking external cephcluster health
@@ -3631,6 +3766,17 @@ class MultiClusterDROperatorsDeploy(object):
         )
         mch_resource._has_phase = True
         resource_dict = mch_resource.get()
+
+        # Check if cluster-backup is already enabled; if so skip the apply
+        already_enabled = any(
+            c.get("name") == "cluster-backup" and c.get("enabled") is True
+            for c in resource_dict["spec"]["overrides"]["components"]
+        )
+        if already_enabled:
+            logger.info("cluster-backup is already enabled in MCH — skipping apply")
+            self.backup_pod_status_check()
+            return
+
         for components in resource_dict["spec"]["overrides"]["components"]:
             if components["name"] == "cluster-backup":
                 components["enabled"] = True
@@ -3680,16 +3826,48 @@ class MultiClusterDROperatorsDeploy(object):
             bucket_name += config.clusters[index].ENV_DATA["cluster_name"]
         return bucket_name
 
-    @retry((TimeoutExpiredError, ACMClusterConfigurationException), tries=20, delay=10)
+    @retry(
+        (
+            TimeoutExpiredError,
+            ACMClusterConfigurationException,
+            WrongVersionExpression,
+        ),
+        tries=20,
+        delay=10,
+        backoff=1,
+    )
     def backup_pod_status_check(self):
-        pods_list = get_all_pods(namespace=constants.ACM_HUB_BACKUP_NAMESPACE)
-        if len(pods_list) != 3:
-            raise ACMClusterConfigurationException("backup pod count mismatch ")
-        for pod in pods_list:
-            # check pod status Running
-            if not pod.data["status"]["phase"] == "Running":
+        # 1. Verify the OADP CSV is present and Succeeded
+        oadp_csvs = get_csvs_start_with_prefix(
+            "oadp-operator", namespace=constants.ACM_HUB_BACKUP_NAMESPACE
+        )
+        if not oadp_csvs:
+            raise ACMClusterConfigurationException(
+                "OADP CSV not found in namespace "
+                f"{constants.ACM_HUB_BACKUP_NAMESPACE} — operator may still be installing"
+            )
+        oadp_csv = oadp_csvs[0]
+        csv_phase = oadp_csv.get("status", {}).get("phase", "")
+        if csv_phase != "Succeeded":
+            raise ACMClusterConfigurationException(
+                f"OADP CSV phase is '{csv_phase}', expected 'Succeeded'"
+            )
+
+        # 2. Verify every Deployment in the namespace has its expected pods available
+        deployments = OCP(
+            kind=constants.DEPLOYMENT, namespace=constants.ACM_HUB_BACKUP_NAMESPACE
+        ).get()["items"]
+        if not deployments:
+            raise ACMClusterConfigurationException(
+                f"No Deployments found in {constants.ACM_HUB_BACKUP_NAMESPACE}"
+            )
+        for dep in deployments:
+            dep_name = dep["metadata"]["name"]
+            desired = dep["spec"].get("replicas", 1)
+            available = dep.get("status", {}).get("availableReplicas", 0)
+            if available != desired:
                 raise ACMClusterConfigurationException(
-                    "backup pods not in Running state"
+                    f"Deployment '{dep_name}' has {available}/{desired} available replicas"
                 )
 
     def create_generic_credentials(self, access_key, secret_key, acm_indexes):

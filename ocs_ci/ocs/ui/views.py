@@ -571,7 +571,8 @@ obc = {
         By.XPATH,
     ),
     "obc_menu_name": (
-        "//a[normalize-space()='Object Bucket Claims'] | //span[normalize-space()='Object Bucket Claims']/..",
+        "//*[@data-test='horizontal-link-Object Bucket Claims']"
+        " | //a[normalize-space()='Object Bucket Claims']",
         By.XPATH,
     ),
     "storageclass_dropdown": ("sc-dropdown", By.ID),
@@ -895,6 +896,136 @@ page_nav_4_20 = {
     "odf_tab_new": ("Data Foundation", By.LINK_TEXT),
     "storage_cluster": ("Storage cluster", By.LINK_TEXT),
     "external_systems_page": ("External systems", By.LINK_TEXT),
+}
+
+# FDF SAN UI Locators
+
+FDF_SAN_LOCATORS = {
+    "connect_external_storage_button": (
+        "//button[@data-test='configure-external-systems']",
+        By.XPATH,
+    ),
+    "san_radio_button": ("//div[@id='setup-san-storage']", By.XPATH),
+    "next_button": (
+        "//footer[contains(@class,'c-modal-box__footer')]//button[contains(@class,'pf-m-primary')]",
+        By.XPATH,
+    ),
+    "image_registry_url_input": (
+        "//input[@data-test='image-registry-url']",
+        By.XPATH,
+    ),
+    "image_repository_name_input": (
+        "//input[@data-test='image-repository-name']",
+        By.XPATH,
+    ),
+    "secret_key_dropdown": (
+        "//button[@data-test='secret-key-dropdown']",
+        By.XPATH,
+    ),
+    "secret_key_dropdown_options": (
+        "//ul[@role='listbox' or @role='menu']"
+        "//li[not(@aria-disabled='true')]"
+        "//button",
+        By.XPATH,
+    ),
+    "all_nodes_radio": ("//input[@id='use-all-nodes']", By.XPATH),
+    # LUN table checkbox for row i — anchored by table aria-label
+    "lun_table_checkbox": (
+        "//table[@aria-label='LUNs table']//tbody//tr[{i}]//input[@type='checkbox']",
+        By.XPATH,
+    ),
+    # LUN table second column (WWID) for row i
+    "lun_table_row_id": (
+        "//table[@aria-label='LUNs table']//tbody//tr[{i}]//td[2]",
+        By.XPATH,
+    ),
+    "lun_group_name_input": (
+        "//input[@data-test='lun-group-name']",
+        By.XPATH,
+    ),
+    "connect_and_create_button": (
+        "//button[@data-test='connect-and-create-san-system']",
+        By.XPATH,
+    ),
+    "san_storage_link": (
+        "//a[normalize-space(text())='SAN_Storage' "
+        "and contains(@href, '/odf/external-systems/scale.spectrum.ibm.com')]",
+        By.XPATH,
+    ),
+}
+
+SCALE_DASHBOARD_LOCATORS = {
+    "scale_connection_green": (
+        "//*[@data-test='Connection-health-item-icon']//*[@data-test='success-icon']",
+        By.XPATH,
+    ),
+    # Row locator for a specific LUN group — anchored on td[1] (name column)
+    "lun_group_row_by_name": (
+        "//table//tbody//tr[contains(td[1], '{lun_group_name}')]",
+        By.XPATH,
+    ),
+    # Status cell locator for a specific LUN group row.
+    "lun_group_status_ok_by_name": (
+        "//tr[contains(td[1], '{lun_group_name}')]"
+        "//td[@data-label='Status' or position()=2]"
+        "[text()='Healthy' or text()='OK' or text()='Connected'"
+        " or .//*[text()='Healthy' or text()='OK' or text()='Connected']]",
+        By.XPATH,
+    ),
+}
+
+fusion_access_storage_cluster = {
+    "fusion_access_for_san_nav": (
+        "//a[normalize-space()='Fusion Access for SAN']",
+        By.XPATH,
+    ),
+    "create_storage_cluster_btn": (
+        "//button[normalize-space()='Create storage cluster']",
+        By.XPATH,
+    ),
+    "node_row_checkboxes": (
+        "//tbody//tr//input[@type='checkbox' and contains(@id,'node-')]",
+        By.XPATH,
+    ),
+    "nodes_selected_summary": (
+        "//*[contains(text(), 'nodes were selected')]",
+        By.XPATH,
+    ),
+    "nodes_selected_with_disks": (
+        "//*[contains(text(), 'nodes were selected') "
+        "and not(contains(text(), 'sharing 0 disks'))]",
+        By.XPATH,
+    ),
+    "submit_create_storage_cluster_btn": (
+        "//button[normalize-space()='Create storage cluster']",
+        By.XPATH,
+    ),
+    "create_file_system_claim_btn": (
+        "//button[@type='button' and normalize-space()='Create file system claim']",
+        By.XPATH,
+    ),
+    # Create-form name field: <input id="name" name="name" placeholder="file-system-1">
+    "file_system_claim_name_input": ("name", By.ID),
+    # LUN checkbox in #luns-selection-table; aria-label is 0-based ("Select row 0")
+    "lun_row_label": (
+        "//input[@aria-label='Select row {i}']/parent::label",
+        By.XPATH,
+    ),
+    # Create-form submit: <button type="submit" form="file-system-claim-create-form">
+    "submit_file_system_claim_btn": (
+        "//button[@type='submit' and @form='file-system-claim-create-form']",
+        By.XPATH,
+    ),
+    # Claim row on /fusion-access/file-system-claims after creation
+    "file_system_claim_row_by_name": (
+        "//table//tbody//tr[contains(., '{fs_claim_name}')]",
+        By.XPATH,
+    ),
+    # Ready status cell for a specific claim row
+    "file_system_claim_status_ok_by_name": (
+        "//tr[contains(., '{fs_claim_name}')]//*[normalize-space()='Ready']",
+        By.XPATH,
+    ),
 }
 
 acm_page_nav = {
@@ -2578,8 +2709,7 @@ alerting = {
     "silences-tab-link": ("Silences", By.LINK_TEXT),
     "alerting-rules-tab-link": ("Alerting rules", By.LINK_TEXT),
     "runbook_link": (
-        "//a[@class='co-external-link'] | "
-        "//span[contains(text(),'https://github.com/openshift/runbooks/blob/master/')]",
+        "//a[contains(@href,'github.com/openshift/runbooks')]",
         By.XPATH,
     ),
     "alerting_rule_details_link": ("//a[normalize-space()='{}']", By.XPATH),
@@ -3076,6 +3206,160 @@ data_foundation_overview = {
         By.XPATH,
     ),
 }
+
+virtualmachine = {
+    "virtualization_menu": (
+        "//button[text()='Virtualization']",
+        By.XPATH,
+    ),
+    "virtualmachines_tab": (
+        "//a[@data-test-id='virtualmachines-nav-item']",
+        By.XPATH,
+    ),
+    "workloads_menu": (
+        "//button[text()='Workloads']",
+        By.XPATH,
+    ),
+    "workloads_pods_option": (
+        "Pods",
+        By.LINK_TEXT,
+    ),
+    "project_selector_dropdown": (
+        "//button[contains(@class,'co-namespace-dropdown__menu-toggle')]",
+        By.XPATH,
+    ),
+    "project_show_default_toggle": (
+        "//input[@type='checkbox'][@id[contains(.,'showDefault')]]",
+        By.XPATH,
+    ),
+    "project_search_input": (
+        "//input[@data-test='dropdown-text-filter']",
+        By.XPATH,
+    ),
+    "project_namespace_item_tmpl": (
+        "//button[normalize-space(.)='{namespace}']",
+        By.XPATH,
+    ),
+    "create_vm_button": (
+        "//button[@data-test='item-create']",
+        By.XPATH,
+    ),
+    "create_vm_from_instancetype_option": (
+        "//li[@data-test='list-page-create-dropdown-item-instanceType']"
+        "//button[@role='menuitem']",
+        By.XPATH,
+    ),
+    "instancetype_vm_name_input": (
+        "//input[@data-test-id='instancetypes-vm-name-input']",
+        By.XPATH,
+    ),
+    "boot_volume_first_row": (
+        "//tbody[@role='rowgroup']/tr[td[@id='name']]",
+        By.XPATH,
+    ),
+    "instance_type_general_purpose_card": (
+        "//div[contains(@class,'instance-type-series-menu-card__card-title')]"
+        "[normalize-space(.)='General Purpose']"
+        "/ancestor::div[contains(@class,'instance-type-series-menu-card__toggle-card')]",
+        By.XPATH,
+    ),
+    "vm_details_storageclass_dropdown": (
+        "//dt[normalize-space(.)='Storage class']"
+        "/following-sibling::dd//button[contains(@class,'c-menu-toggle')]",
+        By.XPATH,
+    ),
+    "vm_details_storageclass_vm_option": (
+        "//button[@role='option']" "[substring(@id, string-length(@id) - 2) = '-vm']",
+        By.XPATH,
+    ),
+    "create_vm_instancetype_submit_button": (
+        "//footer[contains(@class,'create-vm-instance-type-footer')]"
+        "//button[.//*[normalize-space(.)='Create VirtualMachine']]",
+        By.XPATH,
+    ),
+    "vm_status_running": (
+        "//dd[@data-test-id='virtual-machine-overview-details-status']"
+        "//*[normalize-space(text())='Running']",
+        By.XPATH,
+    ),
+    "vm_status_stopped": (
+        "//dd[@data-test-id='virtual-machine-overview-details-status']"
+        "//*[normalize-space(text())='Stopped']",
+        By.XPATH,
+    ),
+    "actions_button": (
+        "//button[normalize-space(.)='Actions']",
+        By.XPATH,
+    ),
+    "actions_control_menu": (
+        "//li//button[normalize-space(.)='Control']",
+        By.XPATH,
+    ),
+    "actions_stop_option": (
+        "//li//button[normalize-space(.)='Stop']",
+        By.XPATH,
+    ),
+    "actions_start_option": (
+        "//li//button[normalize-space(.)='Start']",
+        By.XPATH,
+    ),
+    "actions_clone_option": (
+        "//li//button[normalize-space(.)='Clone']",
+        By.XPATH,
+    ),
+    "clone_start_vm_checkbox": (
+        "//input[@id='start-clone']",
+        By.XPATH,
+    ),
+    "clone_submit_button": (
+        "//*[@role='dialog']//button[@data-test='save-button']",
+        By.XPATH,
+    ),
+    "clone_vm_name_input": (
+        "//input[@id='clone-name']",
+        By.XPATH,
+    ),
+    "vm_left_tree_link_tmpl": (
+        "//a[@data-test='{vm_name}']",
+        By.XPATH,
+    ),
+    "dialog_overlay": (
+        "//*[@role='dialog']",
+        By.XPATH,
+    ),
+    "actions_take_snapshot_option": (
+        "//li//button[normalize-space(.)='Take snapshot']",
+        By.XPATH,
+    ),
+    "take_snapshot_save_button": (
+        "//*[@role='dialog']//button[normalize-space(.)='Save']",
+        By.XPATH,
+    ),
+    "vm_detail_snapshots_tab": (
+        "//a[@data-test-id='horizontal-link-Snapshots']",
+        By.XPATH,
+    ),
+    "vm_detail_overview_tab": (
+        "//a[@data-test-id='horizontal-link-Overview']",
+        By.XPATH,
+    ),
+    "snapshot_row_status_succeeded": (
+        "//span[@data-test='status-text'][normalize-space(text())='Succeeded']",
+        By.XPATH,
+    ),
+    "snapshot_kebab_button": (
+        "//td[@role='gridcell']//button[contains(@class,'pf-m-plain')]",
+        By.XPATH,
+    ),
+    "snapshot_kebab_restore_option": (
+        "//button[@role='menuitem'][.//span[text()='Restore VirtualMachine from snapshot']]",
+        By.XPATH,
+    ),
+    "restore_snapshot_confirm_button": (
+        "//button[@data-test='save-button'][ancestor::*[@role='dialog']]",
+        By.XPATH,
+    ),
+}
 external_systems = {
     "connect_external_system": (
         "//button[@data-test='configure-external-systems']",
@@ -3251,6 +3535,8 @@ locators = {
         "external_systems": external_systems,
         "data_foundation_overview": data_foundation_overview,
         "attach_storage": attach_storage,
+        "virtualmachine": virtualmachine,
+        "fusion_access_storage_cluster": fusion_access_storage_cluster,
     },
     "4.20": {
         "login": {**login, **login_4_11, **login_4_14, **login_4_19},

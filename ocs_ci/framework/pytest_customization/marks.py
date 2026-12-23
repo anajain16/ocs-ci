@@ -22,6 +22,9 @@ from ocs_ci.ocs.constants import (
     ORDER_OCS_UPGRADE,
     ORDER_AFTER_OCP_UPGRADE,
     ORDER_AFTER_OCS_UPGRADE,
+    ORDER_BEFORE_FDF_UPGRADE,
+    ORDER_FDF_UPGRADE,
+    ORDER_AFTER_FDF_UPGRADE,
     ORDER_AFTER_UPGRADE,
     CLOUD_PLATFORMS,
     ON_PREM_PLATFORMS,
@@ -37,6 +40,7 @@ from ocs_ci.ocs.constants import (
     MS_CONSUMER_TYPE,
     HCI_PROVIDER,
     BAREMETAL_PLATFORMS,
+    IBM_HCI_PLATFORM,
     AZURE_KV_PROVIDER_NAME,
     ROSA_HCP_PLATFORM,
     VAULT_KMS_PROVIDER,
@@ -134,6 +138,7 @@ tier_marks = [
 order_pre_upgrade = pytest.mark.order(ORDER_BEFORE_UPGRADE)
 order_pre_ocp_upgrade = pytest.mark.order(ORDER_BEFORE_OCP_UPGRADE)
 order_pre_ocs_upgrade = pytest.mark.order(ORDER_BEFORE_OCS_UPGRADE)
+order_pre_fdf_upgrade = pytest.mark.order(ORDER_BEFORE_FDF_UPGRADE)
 order_ocp_upgrade = pytest.mark.order(ORDER_OCP_UPGRADE)
 order_mco_upgrade = pytest.mark.order(ORDER_MCO_UPGRADE)
 order_dr_hub_upgrade = pytest.mark.order(ORDER_DR_HUB_UPGRADE)
@@ -143,10 +148,12 @@ order_dr_cluster_operator_upgrade = pytest.mark.order(ORDER_DR_HUB_UPGRADE)
 order_acm_upgrade = pytest.mark.order(ORDER_ACM_UPGRADE)
 order_mce_upgrade = pytest.mark.order(ORDER_MCE_UPGRADE)
 order_ocs_upgrade = pytest.mark.order(ORDER_OCS_UPGRADE)
+order_fdf_upgrade = pytest.mark.order(ORDER_FDF_UPGRADE)
 order_ocp_on_kubevirt_upgrade = pytest.mark.order(ORDER_OCP_ON_KUBEVIRT_UPGRADE)
 order_post_upgrade = pytest.mark.order(ORDER_AFTER_UPGRADE)
 order_post_ocp_upgrade = pytest.mark.order(ORDER_AFTER_OCP_UPGRADE)
 order_post_ocs_upgrade = pytest.mark.order(ORDER_AFTER_OCS_UPGRADE)
+order_post_fdf_upgrade = pytest.mark.order(ORDER_AFTER_FDF_UPGRADE)
 ocp_upgrade = compose(order_ocp_upgrade, pytest.mark.ocp_upgrade)
 
 # multicluster orchestrator
@@ -161,6 +168,8 @@ acm_upgrade = compose(order_acm_upgrade, pytest.mark.acm_upgrade)
 mce_upgrade = compose(order_mce_upgrade, pytest.mark.mce_upgrade)
 
 ocs_upgrade = compose(order_ocs_upgrade, pytest.mark.ocs_upgrade)
+
+fdf_upgrade = compose(order_fdf_upgrade, pytest.mark.fdf_upgrade)
 
 # provider operator upgrade
 provider_operator_upgrade = compose(
@@ -180,10 +189,15 @@ pre_ocs_upgrade = compose(
     order_pre_ocs_upgrade,
     pytest.mark.pre_ocs_upgrade,
 )
+pre_fdf_upgrade = compose(
+    order_pre_fdf_upgrade,
+    pytest.mark.pre_fdf_upgrade,
+)
 # post_*_upgrade markers
 post_upgrade = compose(order_post_upgrade, pytest.mark.post_upgrade)
 post_ocp_upgrade = compose(order_post_ocp_upgrade, pytest.mark.post_ocp_upgrade)
 post_ocs_upgrade = compose(order_post_ocs_upgrade, pytest.mark.post_ocs_upgrade)
+post_fdf_upgrade = compose(order_post_fdf_upgrade, pytest.mark.post_fdf_upgrade)
 
 upgrade_marks = [
     ocp_upgrade,
@@ -191,12 +205,15 @@ upgrade_marks = [
     dr_hub_upgrade,
     acm_upgrade,
     ocs_upgrade,
+    fdf_upgrade,
     pre_upgrade,
     pre_ocp_upgrade,
     pre_ocs_upgrade,
+    pre_fdf_upgrade,
     post_upgrade,
     post_ocp_upgrade,
     post_ocs_upgrade,
+    post_fdf_upgrade,
 ]
 
 # mark the test class with marker below to ignore leftover check
@@ -557,6 +574,11 @@ external_mode_required = pytest.mark.skipif(
     reason="Test will run on External Mode cluster only",
 )
 
+fusion_access_required = pytest.mark.skipif(
+    config.DEPLOYMENT.get("fusion_access") is not True,
+    reason="Test will run on Fusion Access cluster only",
+)
+
 skipif_aws_i3 = pytest.mark.skipif(
     config.ENV_DATA["platform"].lower() == "aws"
     and config.DEPLOYMENT.get("local_storage") is True,
@@ -715,6 +737,11 @@ skipif_vsphere_platform = pytest.mark.skipif(
 skipif_azure_platform = pytest.mark.skipif(
     config.ENV_DATA["platform"].lower() == "azure",
     reason="Test will not run on Azure deployed cluster",
+)
+
+skipif_ibm_hci_platform = pytest.mark.skipif(
+    config.ENV_DATA["platform"].lower() == IBM_HCI_PLATFORM,
+    reason="Test will not run on IBM HCI platform",
 )
 
 skipif_tainted_nodes = pytest.mark.skipif(
@@ -887,6 +914,27 @@ skipif_lean_deployment = pytest.mark.skipif(
     config.ENV_DATA.get("performance_profile") == "lean"
     or not check_cluster_resources_for_nfs(),
     reason="Test cannot run on lean profile or requires higher cluster resources (insufficient CPU/memory)",
+)
+
+# Markers for disabled components
+skipif_noobaa_disabled = pytest.mark.skipif(
+    config.COMPONENTS.get("disable_noobaa", False),
+    reason="Test requires NooBaa but it is disabled",
+)
+
+skipif_rgw_disabled = pytest.mark.skipif(
+    config.COMPONENTS.get("disable_rgw", False),
+    reason="Test requires RGW but it is disabled",
+)
+
+skipif_cephfs_disabled = pytest.mark.skipif(
+    config.COMPONENTS.get("disable_cephfs", False),
+    reason="Test requires CephFS but it is disabled",
+)
+
+skipif_blockpools_disabled = pytest.mark.skipif(
+    config.COMPONENTS.get("disable_blockpools", False),
+    reason="Test requires block pools but they are disabled",
 )
 
 

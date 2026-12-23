@@ -768,9 +768,19 @@ class OCP(object):
             update_kubeconfig_with_proxy_url_for_client(kubeconfig)
         return status
 
+    @retry(
+        CommandFailed,
+        tries=3,
+        delay=60,
+        backoff=1,
+        text_in_exception="Service Unavailable",
+    )
     def login_as_user(self, user="system:admin"):
         """
         Logs in as specified user (by default 'system:admin'). This user should have valid token in kubeconfig file.
+
+        Retries up to 3 times with 60-second delays on "Service Unavailable" errors to handle
+        post-upgrade API server stabilization scenarios.
 
         Args:
             user (str): Name of user to be logged in (by default 'system:admin')
@@ -1106,12 +1116,27 @@ class OCP(object):
                 # Only 1 resource expected to be returned
                 if resource_name:
                     retry = int(timeout / sleep if sleep else timeout / 1)
-                    status = self.get_resource(
-                        resource_name,
-                        column,
-                        retry=retry,
-                        wait=sleep,
-                    )
+                    try:
+                        status = self.get_resource(
+                            resource_name,
+                            column,
+                            retry=retry,
+                            wait=sleep,
+                        )
+                    except IndexError:
+                        # The column header may be present while the row has no
+                        # value for it yet (e.g. a freshly created
+                        # ManagedCluster whose AVAILABLE/JOINED columns are
+                        # still empty during import). Treat this as "not ready
+                        # yet" and keep waiting until the real timeout instead
+                        # of aborting early.
+                        log.info(
+                            f"status of {resource_name} at column {column} is "
+                            "not populated yet, but we were waiting for "
+                            f"{condition}"
+                        )
+                        actual_status = None
+                        continue
                     if status == condition:
                         log.info(
                             f"status of {resource_name} at {column}"
@@ -1352,11 +1377,13 @@ class OCP(object):
             if self.data["items"][0]["kind"].lower() == "build" and (
                 "jax-rs-build" in self.data["items"][0].get("metadata").get("name")
             ):
-                return resource_info[column_index - 1]
+                return resource_info[column_index - 1].strip()
         except Exception:
             pass
 
-        return resource_info[column_index]
+        # Strip trailing newline/whitespace from the last tabular column so
+        # wait_for_resource comparisons (e.g. PHASE == Ready) can match.
+        return resource_info[column_index].strip()
 
     def get_resource_status(self, resource_name, column="STATUS"):
         """

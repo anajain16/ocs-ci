@@ -85,12 +85,20 @@ DEPLOYMENT:
   # Following options are defaults for deployment from live content
   live_deployment: False
   preserve_bootstrap_node: False
+  # Fusion Access migration tool image that packages resources.yaml and
+  # migration-job.yaml under /migration-tool/. Must be provided by the build
+  # team for custom builds (do not hardcode a release tag in tests).
+  # Example: "quay.io/rhceph-dev/odf4-odf-cli-rhel9:v4.22"
+  migration_tool_image: ""
   # Terraform version
   terraform_version: "1.0.11"
   # Following options are defaults for deployment with infra worker nodes
   infra_nodes: False
   # How long should ocs-ci wait for `openshift-install create cluster` run?
   openshift_install_timeout: 7200
+  # How long should ocs-ci wait for `openshift-install wait-for
+  # bootstrap-complete`? Must exceed the installer's own bootstrap deadline.
+  bootstrap_complete_timeout: 5400
   # redhat-operators CatalogSource image (used for disconnected installation)
   cs_redhat_operators_image: "registry.redhat.io/redhat/redhat-operator-index"
   # Deployment with KMS (vault etc)
@@ -131,7 +139,8 @@ DEPLOYMENT:
   enable_nested_virtualization: False # Enable nested virtualization on the cluster nodes
   host_network: False # Use host network for ODF pods, propagates to spec of StorageCluster. Mandatory for Hub/Spoke deployments.
   enable_data_replication_separation: False # separates client data path from data replication
-
+  # FDF
+  fdf_upgrade_registry: "preprod.icr.io/cpopen"
 
 # Section for reporting configuration
 REPORTING:
@@ -146,9 +155,9 @@ REPORTING:
   # but we still enable option to overwirte it if needed. Otherwise if
   # specified, the ARM architecture is not supported.
   ocp_must_gather_image: ""
-  default_ocs_must_gather_image: "quay.io/rhceph-dev/ocs-must-gather"
+  default_ocs_must_gather_image: "quay.io/rhceph-dev/odf4-odf-must-gather-rhel9"
   odf_live_must_gather_image: "registry.redhat.io/odf4/odf-must-gather-rhel9"
-  default_ocs_must_gather_latest_tag: "latest-4.21"
+  default_ocs_must_gather_latest_tag: "v4.21"
   gather_on_deploy_failure: true
   collect_logs_on_success_run: False
   rp_client_log_level: "ERROR"
